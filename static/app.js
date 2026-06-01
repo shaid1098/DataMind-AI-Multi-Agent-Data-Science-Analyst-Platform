@@ -13,6 +13,28 @@ const state = {
     trainedModelInfo: null
 };
 
+/**
+ * Wrapper around fetch() with timeout support to prevent indefinite hanging.
+ * Default 120 seconds (ML training can be slow on free tiers).
+ */
+function fetchWithTimeout(url, options = {}, timeoutMs = 120000) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    
+    return fetch(url, { ...options, signal: controller.signal })
+        .then(response => {
+            clearTimeout(timeoutId);
+            return response;
+        })
+        .catch(err => {
+            clearTimeout(timeoutId);
+            if (err.name === 'AbortError') {
+                throw new Error('Request timed out. The server may be starting up or processing a large dataset. Please try again.');
+            }
+            throw new Error('Network error: Could not connect to the server. Please check if the backend is running.');
+        });
+}
+
 // DOM Elements
 const dropZone = document.getElementById('drop-zone');
 const fileInput = document.getElementById('file-input');
@@ -173,13 +195,13 @@ function uploadFile(file) {
 
     addMessage('bot', `🔄 Ingesting dataset **${file.name}**... Parsing schema structure and data distributions.`);
     
-    fetch('/api/upload', {
+    fetchWithTimeout('/api/upload', {
         method: 'POST',
         body: formData
-    })
+    }, 60000)
     .then(res => {
         if (!res.ok) {
-            return res.json().then(err => { throw new Error(err.detail || 'Upload failed') });
+            return res.json().then(err => { throw new Error(err.detail || 'Upload failed') }).catch(() => { throw new Error(`Server error (HTTP ${res.status})`); });
         }
         return res.json();
     })
@@ -207,7 +229,7 @@ function uploadFile(file) {
 }
 
 function checkActiveSession() {
-    fetch('/api/active-session')
+    fetchWithTimeout('/api/active-session', {}, 30000)
     .then(res => {
         if (!res.ok) throw new Error('Failed to check active session');
         return res.json();
@@ -301,17 +323,20 @@ function submitAgentQuery(query) {
     typingIndicator.classList.remove('hide');
     chatFeed.scrollTop = chatFeed.scrollHeight;
 
-    fetch('/api/chat', {
+    fetchWithTimeout('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
             session_id: state.sessionId,
             query: query
         })
-    })
+    }, 120000)
     .then(res => {
         if (!res.ok) {
-            return res.json().then(err => { throw new Error(err.detail || 'Chat query failed') });
+            return res.json().then(err => { throw new Error(err.detail || 'Chat query failed') }).catch(parseErr => { 
+                if (parseErr.message && parseErr.message !== 'Chat query failed') throw parseErr;
+                throw new Error(`Server error (HTTP ${res.status}). The server may have encountered an internal error.`); 
+            });
         }
         return res.json();
     })
@@ -525,7 +550,7 @@ function trainMLModel(e) {
     mlTrainBtn.disabled = true;
     mlTrainBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Fitting Estimator Live...';
     
-    fetch('/api/train', {
+    fetchWithTimeout('/api/train', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -534,10 +559,13 @@ function trainMLModel(e) {
             feature_cols: selectedFeatures,
             model_type: mlTypeSelect.value
         })
-    })
+    }, 120000)
     .then(res => {
         if (!res.ok) {
-            return res.json().then(err => { throw new Error(err.detail || 'Training failed') });
+            return res.json().then(err => { throw new Error(err.detail || 'Training failed') }).catch(parseErr => {
+                if (parseErr.message && parseErr.message !== 'Training failed') throw parseErr;
+                throw new Error(`Server error (HTTP ${res.status}). Model training encountered an internal error.`);
+            });
         }
         return res.json();
     })
@@ -560,7 +588,7 @@ function trainMLModel(e) {
     .catch(err => {
         mlTrainBtn.disabled = false;
         mlTrainBtn.innerHTML = '<i class="fa-solid fa-circle-play"></i> Train Model Live';
-        alert(`Training failed: ${err.message}`);
+        addMessage('bot', `❌ **Training failed:** ${err.message}`);
     });
 }
 
@@ -646,17 +674,20 @@ function runMLPrediction(e) {
         inputs[key] = value;
     }
     
-    fetch('/api/predict', {
+    fetchWithTimeout('/api/predict', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
             session_id: state.sessionId,
             inputs: inputs
         })
-    })
+    }, 30000)
     .then(res => {
         if (!res.ok) {
-            return res.json().then(err => { throw new Error(err.detail || 'Inference failed') });
+            return res.json().then(err => { throw new Error(err.detail || 'Inference failed') }).catch(parseErr => {
+                if (parseErr.message && parseErr.message !== 'Inference failed') throw parseErr;
+                throw new Error(`Server error (HTTP ${res.status}).`);
+            });
         }
         return res.json();
     })
@@ -708,11 +739,11 @@ function resetDataset() {
         return;
     }
     
-    fetch('/api/reset', {
+    fetchWithTimeout('/api/reset', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ session_id: state.sessionId })
-    })
+    }, 30000)
     .then(res => res.json())
     .then(data => {
         if (data.success) {

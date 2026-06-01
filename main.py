@@ -1,10 +1,14 @@
 import os
 import sys
 import uuid
+import math
+import traceback
+import numpy as np
 import pandas as pd
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, FileResponse
+from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List, Dict, Any, Optional
 
@@ -13,6 +17,15 @@ from agents.processing import DataProcessingAgent
 
 app = FastAPI(title="DataMind AI - Data Science Analyst Agent")
 
+# Add CORS middleware to prevent "Failed to fetch" on deployed environments
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 # Global state manager (Session ID -> Session data)
 session_storage: Dict[str, Dict[str, Any]] = {}
 
@@ -20,48 +33,104 @@ session_storage: Dict[str, Dict[str, Any]] = {}
 orchestrator = OrchestratorAgent()
 processing_agent = DataProcessingAgent()
 
+def sanitize_for_json(obj):
+    """
+    Recursively walk a Python object and replace NaN, Infinity, -Infinity, and numpy 
+    types with JSON-safe equivalents. This is THE critical fix for 'Failed to fetch' errors:
+    Python's json.dumps does not support NaN/Infinity, producing invalid JSON that 
+    the browser's JSON.parse() rejects, causing fetch to appear to fail.
+    """
+    if obj is None:
+        return None
+    if isinstance(obj, float):
+        if math.isnan(obj) or math.isinf(obj):
+            return None
+        return obj
+    if isinstance(obj, (np.floating,)):
+        val = float(obj)
+        if math.isnan(val) or math.isinf(val):
+            return None
+        return val
+    if isinstance(obj, (np.integer,)):
+        return int(obj)
+    if isinstance(obj, (np.bool_,)):
+        return bool(obj)
+    if isinstance(obj, np.ndarray):
+        return sanitize_for_json(obj.tolist())
+    if isinstance(obj, dict):
+        return {k: sanitize_for_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [sanitize_for_json(item) for item in obj]
+    if isinstance(obj, pd.Timestamp):
+        return obj.isoformat()
+    return obj
+
 # Preload helper to scan command line arguments or default to mymoviedb.csv path
 def preload_dataset():
-    file_path = None
-    for i, arg in enumerate(sys.argv):
-        if arg == "--file" and i + 1 < len(sys.argv):
-            file_path = sys.argv[i + 1]
-            break
+    """Attempt to preload a dataset from CLI args or default path. Fully guarded so server never crashes."""
+    try:
+        file_path = None
+        for i, arg in enumerate(sys.argv):
+            if arg == "--file" and i + 1 < len(sys.argv):
+                file_path = sys.argv[i + 1]
+                break
+                
+        # Check platform-specific default paths
+        if not file_path:
+            possible_paths = [
+                os.path.join(os.path.expanduser("~"), "Downloads", "mymoviedb.csv"),
+                r"C:\Users\SHAID\Downloads\mymoviedb.csv",
+            ]
+            for p in possible_paths:
+                if os.path.exists(p):
+                    file_path = p
+                    break
             
-    default_path = r"C:\Users\SHAID\Downloads\mymoviedb.csv"
-    if not file_path and os.path.exists(default_path):
-        file_path = default_path
-        
-    if file_path:
+        if not file_path:
+            print("[DataMind] No preload dataset found. Server starting without preloaded data.")
+            return
+
         if not os.path.exists(file_path):
-            print(f"Preload path not found: {file_path}")
+            print(f"[DataMind] Preload path not found: {file_path}")
+            return
+                
+        print(f"[DataMind] Preloading dataset from: {file_path}")
+        ext = os.path.splitext(file_path)[1].lower()
+        
+        if ext == ".csv":
+            # Try with lineterminator first, fallback without it
+            try:
+                df = pd.read_csv(file_path, lineterminator='\n')
+            except Exception:
+                df = pd.read_csv(file_path)
+        elif ext in [".xlsx", ".xls"]:
+            df = pd.read_excel(file_path)
+        else:
+            print(f"[DataMind] Unsupported file format for preload: {ext}")
+            return
+                
+        if df.empty:
+            print("[DataMind] Preloaded file is empty.")
             return
             
-        print(f"Preloading dataset from: {file_path}")
-        ext = os.path.splitext(file_path)[1].lower()
-        try:
-            if ext == ".csv":
-                df = pd.read_csv(file_path, lineterminator='\n')
-            elif ext in [".xlsx", ".xls"]:
-                df = pd.read_excel(file_path)
-            else:
-                print(f"Unsupported file format for preload: {ext}")
-                return
-                
-            if df.empty:
-                print("Preloaded file is empty.")
-                return
-                
-            session_storage["default_session"] = {
-                "df": df,
-                "original_df": df.copy(),
-                "filename": os.path.basename(file_path)
-            }
-            print(f"Successfully preloaded {file_path} under session ID 'default_session'")
-        except Exception as e:
-            print(f"Failed to preload dataset: {e}")
+        # Clean column names (strip trailing whitespace/newlines from CSV quirks)
+        df.columns = [col.strip().rstrip('\r') for col in df.columns]
+            
+        session_storage["default_session"] = {
+            "df": df,
+            "original_df": df.copy(),
+            "filename": os.path.basename(file_path)
+        }
+        print(f"[DataMind] Successfully preloaded {file_path} under session ID 'default_session'")
+    except Exception as e:
+        print(f"[DataMind] Failed to preload dataset (non-fatal): {e}")
+        traceback.print_exc()
 
-preload_dataset()
+# Run preload in a guarded way — never crash the server
+try:
+    preload_dataset()
+except Exception as e:
+    print(f"[DataMind] Preload initialization error (non-fatal): {e}")
 
 # Helper to verify and clean old storage to prevent memory leaks
 def get_session_df(session_id: str) -> pd.DataFrame:
@@ -80,7 +149,11 @@ async def upload_file(file: UploadFile = File(...), session_id: Optional[str] = 
     
     try:
         if ext == ".csv":
-            df = pd.read_csv(file.file, lineterminator='\n')
+            try:
+                df = pd.read_csv(file.file, lineterminator='\n')
+            except Exception:
+                file.file.seek(0)
+                df = pd.read_csv(file.file)
         elif ext in [".xlsx", ".xls"]:
             try:
                 df = pd.read_excel(file.file)
@@ -92,31 +165,37 @@ async def upload_file(file: UploadFile = File(...), session_id: Optional[str] = 
         else:
             raise HTTPException(status_code=400, detail="Unsupported file format. Please upload a CSV or Excel file.")
             
+        # Clean column names (strip trailing whitespace/newlines from CSV quirks)
+        df.columns = [col.strip().rstrip('\r') for col in df.columns]
+
         if df.empty:
             raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-
-        # Save both original and active working copy
-        session_storage[session_id] = {
-            "df": df,
-            "original_df": df.copy(),
-            "filename": filename
-        }
 
         # Generate summary schema details using processing agent
         summary = processing_agent.get_summary(df)
         preview_data = processing_agent.preview(df)
 
-        return {
-            "success": True,
-            "session_id": session_id,
+        # Save both original, active working copy, and profile cache
+        session_storage[session_id] = {
+            "df": df,
+            "original_df": df.copy(),
             "filename": filename,
             "summary": summary,
             "preview": preview_data
         }
 
+        return JSONResponse(content=sanitize_for_json({
+            "success": True,
+            "session_id": session_id,
+            "filename": filename,
+            "summary": summary,
+            "preview": preview_data
+        }))
+
     except Exception as e:
         if isinstance(e, HTTPException):
             raise e
+        traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Failed to read dataset: {str(e)}")
 
 # Endpoint: Check if there is an active preloaded dataset
@@ -126,29 +205,39 @@ async def get_active_session():
     if session_id in session_storage:
         session_data = session_storage[session_id]
         df = session_data["df"]
-        summary = processing_agent.get_summary(df)
-        preview_data = processing_agent.preview(df)
-        return {
+        
+        # Lazily calculate and cache if not present
+        if "summary" not in session_data:
+            session_data["summary"] = processing_agent.get_summary(df)
+        if "preview" not in session_data:
+            session_data["preview"] = processing_agent.preview(df)
+            
+        return JSONResponse(content=sanitize_for_json({
             "active": True,
             "session_id": session_id,
             "filename": session_data["filename"],
-            "summary": summary,
-            "preview": preview_data
-        }
+            "summary": session_data["summary"],
+            "preview": session_data["preview"]
+        }))
     
     if session_storage:
         first_sid = list(session_storage.keys())[0]
         session_data = session_storage[first_sid]
         df = session_data["df"]
-        summary = processing_agent.get_summary(df)
-        preview_data = processing_agent.preview(df)
-        return {
+        
+        # Lazily calculate and cache if not present
+        if "summary" not in session_data:
+            session_data["summary"] = processing_agent.get_summary(df)
+        if "preview" not in session_data:
+            session_data["preview"] = processing_agent.preview(df)
+            
+        return JSONResponse(content=sanitize_for_json({
             "active": True,
             "session_id": first_sid,
             "filename": session_data["filename"],
-            "summary": summary,
-            "preview": preview_data
-        }
+            "summary": session_data["summary"],
+            "preview": session_data["preview"]
+        }))
         
     return {"active": False}
 
@@ -174,13 +263,22 @@ async def chat_analysis(request: ChatRequest):
             session_storage[session_id]["df"] = response["cleaned_df"]
             # Exclude raw pandas dataframe from API json response
             del response["cleaned_df"]
+            
             # Re-generate schema metadata to inform front-end
             updated_df = session_storage[session_id]["df"]
-            response["updated_summary"] = processing_agent.get_summary(updated_df)
-            response["updated_preview"] = processing_agent.preview(updated_df)
+            summary = processing_agent.get_summary(updated_df)
+            preview_data = processing_agent.preview(updated_df)
             
-        return response
+            # Update profile cache
+            session_storage[session_id]["summary"] = summary
+            session_storage[session_id]["preview"] = preview_data
+            
+            response["updated_summary"] = summary
+            response["updated_preview"] = preview_data
+            
+        return JSONResponse(content=sanitize_for_json(response))
     except Exception as e:
+        traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Agent analysis failed: {str(e)}")
 
 # Request schema for ML training
@@ -208,7 +306,7 @@ async def train_ml_model(request: MLTrainRequest):
     if "error" in result:
         raise HTTPException(status_code=400, detail=result["error"])
         
-    return result
+    return JSONResponse(content=sanitize_for_json(result))
 
 # Request schema for inference
 class MLPredictRequest(BaseModel):
@@ -226,7 +324,7 @@ async def run_ml_prediction(request: MLPredictRequest):
     if "error" in result:
         raise HTTPException(status_code=400, detail=result["error"])
         
-    return result
+    return JSONResponse(content=sanitize_for_json(result))
 
 # Endpoint: Reset Working DataFrame back to raw file state
 @app.post("/api/reset")
@@ -241,10 +339,23 @@ async def reset_dataset(data: Dict[str, str]):
     summary = processing_agent.get_summary(original)
     preview_data = processing_agent.preview(original)
     
-    return {
+    # Update profile cache
+    session_storage[session_id]["summary"] = summary
+    session_storage[session_id]["preview"] = preview_data
+    
+    return JSONResponse(content=sanitize_for_json({
         "success": True,
         "summary": summary,
         "preview": preview_data
+    }))
+
+# Health check endpoint for Render and diagnostics
+@app.get("/api/health")
+async def health_check():
+    return {
+        "status": "ok",
+        "sessions": len(session_storage),
+        "message": "DataMind AI is running"
     }
 
 # Serve Frontend static assets
@@ -264,6 +375,7 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 
 if __name__ == "__main__":
     import uvicorn
-    print("Launching DataMind AI Web Dashboard on http://127.0.0.1:8000...")
-    uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True)
+    port = int(os.environ.get("PORT", 8000))
+    print(f"Launching DataMind AI Web Dashboard on http://127.0.0.1:{port}...")
+    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=True)
 

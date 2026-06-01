@@ -1,5 +1,6 @@
 import pandas as pd
 import numpy as np
+import traceback
 from sklearn.model_selection import train_test_split
 from sklearn.linear_model import LinearRegression, LogisticRegression
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
@@ -36,8 +37,11 @@ class PredictionAgent:
                 return {"error": "Not enough data points after removing empty values (minimum 10 rows required)."}
 
             # Step 2: Separate features and target
-            X_raw = df_subset[valid_features]
-            y_raw = df_subset[target_col]
+            X_raw = df_subset[valid_features].copy()
+            y_raw = df_subset[target_col].copy()
+
+            # Replace inf/-inf in features with NaN, then handle
+            X_raw = X_raw.replace([np.inf, -np.inf], np.nan)
 
             # Step 3: Determine task type (Regression vs Classification)
             # If target is non-numeric, or numeric but has very few unique values (<10 and <10% of total rows)
@@ -112,9 +116,13 @@ class PredictionAgent:
                 metrics["precision"] = float(precision_score(y_test, y_pred, average="weighted", zero_division=0))
                 metrics["recall"] = float(recall_score(y_test, y_pred, average="weighted", zero_division=0))
             else:
-                metrics["r2"] = float(r2_score(y_test, y_pred))
-                metrics["mse"] = float(mean_squared_error(y_test, y_pred))
-                metrics["rmse"] = float(np.sqrt(metrics["mse"]))
+                r2_val = r2_score(y_test, y_pred)
+                mse_val = mean_squared_error(y_test, y_pred)
+                rmse_val = np.sqrt(mse_val)
+                # Guard against NaN/inf in metrics (causes JSON serialization failure = "Failed to fetch")
+                metrics["r2"] = float(r2_val) if np.isfinite(r2_val) else 0.0
+                metrics["mse"] = float(mse_val) if np.isfinite(mse_val) else 0.0
+                metrics["rmse"] = float(rmse_val) if np.isfinite(rmse_val) else 0.0
 
             # Store the trained state for online inference
             self.trained_models[session_id] = {
@@ -134,12 +142,15 @@ class PredictionAgent:
             features_meta = []
             for col in valid_features:
                 if col in num_cols:
+                    col_min = X_raw[col].min()
+                    col_max = X_raw[col].max()
+                    col_median = X_raw[col].median()
                     features_meta.append({
                         "name": col,
                         "type": "numeric",
-                        "min": float(X_raw[col].min()),
-                        "max": float(X_raw[col].max()),
-                        "default": float(X_raw[col].median()) if not np.isnan(X_raw[col].median()) else 0.0
+                        "min": float(col_min) if np.isfinite(col_min) else 0.0,
+                        "max": float(col_max) if np.isfinite(col_max) else 100.0,
+                        "default": float(col_median) if np.isfinite(col_median) else 0.0
                     })
                 else:
                     # Provide list of top unique categories for dropdown inputs
@@ -161,6 +172,7 @@ class PredictionAgent:
             }
 
         except Exception as e:
+            traceback.print_exc()
             return {"error": f"Failed to train ML model: {str(e)}"}
 
     def run_inference(self, session_id: str, input_data: dict) -> dict:
