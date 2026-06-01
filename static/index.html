@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DataMind AI - Data Science Analyst Agent</title>
+    
+    <!-- Premium Fonts & Icons -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <!-- Plotly.js for interactive plotting -->
+    <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
+    <!-- Marked.js for markdown rendering -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+
+    <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+    <!-- Background Glow Blobs -->
+    <div class="glow-bg-1"></div>
+    <div class="glow-bg-2"></div>
+
+    <div class="app-container">
+        <!-- HEADER -->
+        <header class="main-header">
+            <div class="logo-area">
+                <div class="logo-icon">
+                    <i class="fa-solid fa-brain-circuit"></i>
+                </div>
+                <div class="logo-text">
+                    <h1>DataMind <span class="accent-text">AI</span></h1>
+                    <span class="subtext">Multi-Agent Data Science Analyst</span>
+                </div>
+            </div>
+            
+            <div class="header-controls">
+                <span id="active-file-indicator" class="active-file-tag hide">
+                    <i class="fa-solid fa-file-csv"></i> <span id="active-filename">No File Loaded</span>
+                </span>
+                <button id="reset-dataset-btn" class="action-btn secondary hide" title="Reset dataset to raw state">
+                    <i class="fa-solid fa-arrow-rotate-left"></i> Reset
+                </button>
+                <div class="connection-status">
+                    <span class="pulse-dot"></span>
+                    <span class="status-label">Agentic Engine Online</span>
+                </div>
+            </div>
+        </header>
+
+        <!-- MAIN GRID CONTENT -->
+        <main class="grid-content">
+            
+            <!-- LEFT PANEL: DATASET MANAGER -->
+            <section class="panel glass-panel dataset-panel" id="dataset-manager-panel">
+                <div class="panel-header">
+                    <h2><i class="fa-solid fa-folder-open"></i> Dataset Manager</h2>
+                </div>
+                
+                <!-- Upload Dropzone -->
+                <input type="file" id="file-input" accept=".csv,.xlsx,.xls" hidden>
+                <div class="upload-container" id="drop-zone">
+                    <i class="fa-solid fa-cloud-arrow-up upload-icon"></i>
+                    <p class="upload-text">Drag & drop CSV or Excel here</p>
+                    <span class="upload-subtext">or click to browse local files</span>
+                </div>
+
+                <!-- Demo Dataset Row -->
+                <div class="demo-datasets-container">
+                    <p class="small-title">Or test with demo datasets:</p>
+                    <div class="demo-buttons">
+                        <button class="demo-btn" id="load-sales-demo">
+                            <i class="fa-solid fa-chart-line"></i> Sales Performance
+                        </button>
+                        <button class="demo-btn" id="load-student-demo">
+                            <i class="fa-solid fa-graduation-cap"></i> Student Grades
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Session Metadata Box -->
+                <div class="dataset-stats-card hide" id="dataset-stats-card">
+                    <h3><i class="fa-solid fa-circle-info"></i> Dataset Profile</h3>
+                    <div class="stats-grid">
+                        <div class="stat-item">
+                            <span class="stat-label">Rows</span>
+                            <span class="stat-val" id="stat-rows">-</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Columns</span>
+                            <span class="stat-val" id="stat-cols">-</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Duplicates</span>
+                            <span class="stat-val" id="stat-dups">-</span>
+                        </div>
+                    </div>
+                    <button class="view-data-btn" id="open-preview-btn">
+                        <i class="fa-solid fa-table"></i> View Active Data Table
+                    </button>
+                </div>
+
+                <!-- Schema Structure Explorer -->
+                <div class="schema-container hide" id="schema-container">
+                    <h3><i class="fa-solid fa-network-wired"></i> Schema Explorer</h3>
+                    <div class="schema-list" id="schema-list">
+                        <!-- Column attributes injected here -->
+                    </div>
+                </div>
+            </section>
+
+            <!-- CENTER PANEL: CHAT CONSOLE -->
+            <section class="panel glass-panel chat-panel">
+                <div class="panel-header">
+                    <h2><i class="fa-solid fa-messages"></i> Interactive Agent Console</h2>
+                    <span class="agent-badge">Orchestrator v1.2</span>
+                </div>
+
+                <!-- Chat Feed Scroll -->
+                <div class="chat-feed" id="chat-feed">
+                    <div class="chat-bubble bot-bubble">
+                        <div class="message-content">
+                            <p>Welcome to <strong>DataMind AI</strong>! I am your lead Data Science Orchestrator. 🚀</p>
+                            <p>Upload a structured dataset (CSV or Excel) using the Left Panel, and I will summon my specialist sub-agents (Data Cleaning, Statistics, Visualization, Machine Learning) to run full analyses for you.</p>
+                            <p>You can also load one of our built-in datasets to try it out immediately!</p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Typing indicator -->
+                <div id="typing-indicator" class="typing-indicator hide">
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                    <span class="indicator-text">Orchestrator routing tasks...</span>
+                </div>
+
+                <!-- Chat Input Frame -->
+                <div class="chat-input-area">
+                    <div class="quick-prompts hide" id="quick-prompts-row">
+                        <button class="quick-prompt-btn">Show data summary</button>
+                        <button class="quick-prompt-btn">Detect outliers</button>
+                        <button class="quick-prompt-btn">Find correlations</button>
+                        <button class="quick-prompt-btn">Plot dynamic heatmap</button>
+                    </div>
+                    
+                    <form id="chat-form" class="chat-input-form">
+                        <input type="text" id="chat-input" placeholder="Upload a dataset first..." disabled autocomplete="off">
+                        <button type="submit" id="chat-submit-btn" disabled>
+                            <i class="fa-solid fa-paper-plane"></i>
+                        </button>
+                    </form>
+                </div>
+            </section>
+
+            <!-- RIGHT PANEL: DASHBOARD VIS & ML -->
+            <section class="panel glass-panel dashboard-panel">
+                <div class="dashboard-tabs">
+                    <button class="tab-btn active" data-tab="visual-tab">
+                        <i class="fa-solid fa-chart-column"></i> Visual Insights
+                    </button>
+                    <button class="tab-btn" data-tab="ml-tab" id="ml-tab-header">
+                        <i class="fa-solid fa-laptop-code"></i> Predictive Modeling (ML)
+                    </button>
+                </div>
+
+                <div class="tab-content active" id="visual-tab">
+                    <div class="chart-wrapper" id="plotly-chart-container">
+                        <div class="empty-state">
+                            <i class="fa-solid fa-chart-pie empty-icon animate-pulse"></i>
+                            <h3>Visual Analytics Panel</h3>
+                            <p>Charts and statistical plots designed by the **Visualization Agent** will mount inside this active viewport automatically during conversation.</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="tab-content" id="ml-tab">
+                    <div class="ml-module-container">
+                        <!-- Model Config Container -->
+                        <div class="ml-section" id="ml-setup-section">
+                            <h3><i class="fa-solid fa-sliders"></i> Train Machine Learning Model</h3>
+                            <p class="ml-meta-desc">Train a classifier or regression algorithm directly on your active working columns.</p>
+                            
+                            <form id="ml-train-form" class="ml-form">
+                                <div class="form-group">
+                                    <label for="ml-target-select">1. Target Variable (to Predict)</label>
+                                    <select id="ml-target-select" class="form-control" required>
+                                        <option value="" disabled selected>Select a target column...</option>
+                                    </select>
+                                </div>
+                                
+                                <div class="form-group">
+                                    <label>2. Predictor Features (X variables)</label>
+                                    <div class="checkbox-container" id="ml-features-container">
+                                        <span class="form-sub-text">Please load a dataset to view available features.</span>
+                                    </div>
+                                </div>
+                                
+                                <div class="form-group">
+                                    <label for="ml-type-select">3. Algorithm</label>
+                                    <select id="ml-type-select" class="form-control">
+                                        <option value="random_forest">Random Forest Classifier / Regressor (Robust)</option>
+                                        <option value="decision_tree">Decision Tree Classifier / Regressor (Transparent)</option>
+                                        <option value="linear">Linear / Logistic Regression (Speed)</option>
+                                    </select>
+                                </div>
+
+                                <button type="submit" id="ml-train-btn" class="action-btn primary w-100" disabled>
+                                    <i class="fa-solid fa-circle-play"></i> Train Model Live
+                                </button>
+                            </form>
+                        </div>
+
+                        <!-- Model Metrics Container -->
+                        <div class="ml-section hide" id="ml-metrics-section">
+                            <h3><i class="fa-solid fa-gauge-high"></i> Evaluation Metrics</h3>
+                            <div class="model-meta-info">
+                                <span class="model-badge" id="trained-model-badge">-</span>
+                                <span class="target-badge" id="trained-target-badge">-</span>
+                            </div>
+                            
+                            <!-- Metrics Cards Grid -->
+                            <div class="metrics-grid" id="metrics-grid">
+                                <!-- Populated dynamically -->
+                            </div>
+                        </div>
+
+                        <!-- Real-time Inference Form -->
+                        <div class="ml-section hide" id="ml-inference-section">
+                            <h3><i class="fa-solid fa-wand-magic-sparkles"></i> Live Real-Time Prediction</h3>
+                            <p class="ml-meta-desc">Input mock column values below to run direct inference on your custom fitted pipeline model!</p>
+                            
+                            <form id="ml-predict-form" class="ml-form">
+                                <div class="inference-fields-grid" id="inference-fields-grid">
+                                    <!-- Injected inputs based on selected features -->
+                                </div>
+                                
+                                <button type="submit" class="action-btn accent w-100 mt-3">
+                                    <i class="fa-solid fa-calculator"></i> Run Inference Prediction
+                                </button>
+                            </form>
+
+                            <!-- Prediction Result Display -->
+                            <div class="prediction-output-box hide" id="prediction-output-box">
+                                <span class="output-label">Model Outcome Prediction:</span>
+                                <div class="output-val" id="prediction-output-value">-</div>
+                                
+                                <!-- Probabilities for classification -->
+                                <div class="probabilities-container hide" id="prediction-probs-box">
+                                    <p class="small-title">Class Probabilities:</p>
+                                    <div class="probs-bars" id="prediction-probs-bars">
+                                        <!-- Dynamic bars -->
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <!-- LARGE MODAL OVERLAY: FULL DATA PREVIEW -->
+    <div class="modal-overlay hide" id="preview-modal">
+        <div class="modal-content glass-panel">
+            <div class="modal-header">
+                <h2><i class="fa-solid fa-table-list"></i> Active Tabular Dataset Preview (Top 15 Rows)</h2>
+                <button class="close-modal-btn" id="close-preview-modal">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="table-scroll-container">
+                    <table class="preview-data-table" id="preview-table">
+                        <thead>
+                            <tr id="preview-thead-tr">
+                                <!-- Headers -->
+                            </tr>
+                        </thead>
+                        <tbody id="preview-tbody">
+                            <!-- Rows -->
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+    <script src="/static/app.js"></script>
+</body>
+</html>
